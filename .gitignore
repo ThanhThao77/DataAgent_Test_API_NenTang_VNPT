@@ -1,0 +1,8 @@
+.env
+ket_qua/*
+logs/*
+!ket_qua/.gitkeep
+!logs/.gitkeep
+tham_chieu_da_duyet.xlsx
+__pycache__/
+~$*
