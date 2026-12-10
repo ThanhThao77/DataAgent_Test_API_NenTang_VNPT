@@ -5,7 +5,7 @@
 RAG – SQL – Mơ hồ – Lỗi. KHÔNG gọi lại API, chỉ đọc file kết quả + log.
 
 Đọc:  file kết quả  Ket_qua_<...>.xlsx   +   file log  log_<...>.jsonl  (cùng lần chạy)
-Ghi:  file MỚI      Ket_qua_<...>_RAG.xlsx  (file kết quả gốc giữ nguyên)
+Ghi:  file MỚI      cham_diem/Ket_qua_<...>_RAG.xlsx  (file kết quả gốc giữ nguyên)
 
 Thêm vào cuối mỗi sheet lĩnh vực:
   RAG    - bảng schema/câu mẫu RAG trả về, so với "Bảng đối chiếu" -> Pass/Fail
@@ -23,14 +23,15 @@ và sheet "Thống kê đánh giá" (công thức COUNTIFS, chấm tay xong tự
 
 Chạy lại trên cùng file kết quả (vd sau khi chạy thêm câu): phần đã chấm tay trong file _RAG cũ được GIỮ LẠI.
 
-THAM CHIẾU ĐÃ DUYỆT (tham_chieu_da_duyet.xlsx, ở thư mục gốc dự án):
-  - Chấm tay xong, chạy:  python code/danh_gia_rag.py --gom-duyet ket_qua/Ket_qua_..._RAG.xlsx
+THAM CHIẾU ĐÃ DUYỆT (mỗi agent 1 file: tham_chieu_da_duyet/tham_chieu_da_duyet_<agent>.xlsx,
+  agent lấy từ tên file Ket_qua_<file>_<môi trường>_<agent>_<ngày>; chấm agent nào thì dùng file của agent đó):
+  - Chấm tay xong, chạy:  python code/danh_gia_rag.py --gom-duyet cham_diem/Ket_qua_..._RAG.xlsx
     -> câu script chấm Fail/Chờ xem tay mà người chấm sửa thành Pass: lưu SQL agent làm "phương án chấp nhận"
     -> câu script chấm Pass mà người chấm sửa thành Fail: lưu SQL agent làm "phương án bị loại"
   - Lần đánh giá sau: SQL agent khớp phương án chấp nhận -> Pass ("Khớp phương án đã duyệt");
     khớp phương án bị loại -> Chờ xem tay (người chấm có thể đánh Fail vì diễn giải, không vì SQL). Chỉ áp dụng TC1 SQL / TC2 RAG, KHÔNG áp dụng TC4 Lỗi.
   - Gắn theo nội dung câu hỏi (không theo STT); so bảng chính + điều kiện lọc, không so số liệu.
-  - Muốn bỏ duyệt 1 câu: xoá dòng đó trong tham_chieu_da_duyet.xlsx.
+  - Muốn bỏ duyệt 1 câu: xoá dòng đó trong file tham_chieu_da_duyet_<agent>.xlsx.
 
 Chạy (từ thư mục gốc dự án; script nằm trong code/ cạnh run_hp_nentang.py):
   python code/danh_gia_rag.py                       -> hỏi chọn file kết quả trong ket_qua/
@@ -53,8 +54,20 @@ from collections import Counter, OrderedDict
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT_DIR = os.path.dirname(SCRIPT_DIR)   # thư mục gốc dự án (chứa dau_vao/, ket_qua/, logs/, .env)
 RESULT_DIR = os.path.join(ROOT_DIR, "ket_qua")
+SCORE_DIR = os.path.join(ROOT_DIR, "cham_diem")   # nơi ghi file _RAG.xlsx (tách khỏi ket_qua/ để tránh nhầm)
 LOG_DIR = os.path.join(ROOT_DIR, "logs")
-APPROVED_FILE = os.path.join(ROOT_DIR, "tham_chieu_da_duyet.xlsx")
+APPROVED_DIR = os.path.join(ROOT_DIR, "tham_chieu_da_duyet")   # mỗi agent 1 file tham_chieu_da_duyet_<agent>.xlsx
+
+
+def agent_from_name(path):
+    """Tên agent từ tên file kết quả/chấm điểm: Ket_qua_<file>_<môi trường>_<agent>_<ddmmyyyy>[_RAG].xlsx"""
+    stem = re.sub(r"_RAG$", "", os.path.splitext(os.path.basename(path))[0])
+    m = re.search(r"_([^_]+)_\d{8}$", stem)
+    return m.group(1) if m else "chung"
+
+
+def approved_path(agent):
+    return os.path.join(APPROVED_DIR, f"tham_chieu_da_duyet_{agent}.xlsx")
 SUMMARY_SHEETS = {"Tóm tắt", "Thống kê đánh giá", "Hướng dẫn đánh giá"}
 STATS_SHEET = "Thống kê đánh giá"
 EXCEL_CELL_LIMIT = 32000
@@ -409,6 +422,13 @@ def parse_schema_json(obj):
             if isinstance(t, dict) and t.get("table_name")]
 
 
+def looks_like_schema(text):
+    """Nội dung trả về là mô tả schema (bảng + danh sách cột), không phụ thuộc tên công cụ."""
+    t = text or ""
+    return bool(re.search(r'"table_name"', t) and re.search(r'"column_name"|"columns"', t)) or \
+        bool(re.search(r'^## `datasets\[\d+\]` dataset_name:', t, re.M))
+
+
 def parse_schema_md(text):
     return [x.lower() for x in re.findall(r'^## `datasets\[\d+\]` dataset_name:\s*"([^"]+)"', text, re.M)]
 
@@ -481,6 +501,13 @@ def handle_tool(info, name, text, tcid, seen):
             info.add_schema(parse_schema_md(text))
     elif SQL_TOOL_RE.search(name):
         info.sql_runs.append(sql_result_status(text))
+    elif looks_like_schema(text):
+        # công cụ khác tên nhưng trả mô tả bảng + cột (vd tool common schema theo lĩnh vực) -> vẫn tính là schema
+        try:
+            obj = json.loads(text)
+            info.add_schema(parse_schema_json(obj) if isinstance(obj, dict) else [])
+        except Exception:  # noqa: BLE001
+            info.add_schema(parse_schema_md(text))
     elif name == "task":
         if re.match(r"Task (failed|timed out)", text, re.I):
             info.failures.append(text.split("\n")[0][:200])
@@ -615,8 +642,23 @@ def join(xs, empty=""):
     return ", ".join(xs) if xs else empty
 
 
-def eval_rag(ref_options, info, router_only, agent_tables=()):
-    """TC2 -> (đánh giá, lý do, bảng thiếu, bảng chỉ có ở câu mẫu)."""
+RAG_OK, RAG_OK_SUPP, RAG_MISS = "Đủ", "Đủ (schema thiếu bảng phụ)", "Thiếu bảng chính"
+
+
+def _rag_required(ref_options, ref_main):
+    """[(phương án, bảng bắt buộc)]: phương án đầu = bảng CHÍNH của SQL tham chiếu (bảng phụ không bắt buộc);
+    phương án thay thế / đã duyệt = mọi bảng trong phương án."""
+    out = []
+    for i, opt in enumerate(ref_options):
+        req = [t for t in opt if t in ref_main] if (i == 0 and ref_main) else list(opt)
+        out.append((opt, req or list(opt)))
+    return out
+
+
+def eval_rag(ref_options, info, router_only, agent_tables=(), ref_main=()):
+    """TC2 – chỉ xét SCHEMA (kiến thức): gộp schema từ mọi công cụ schema phải có đủ bảng chính của tham chiếu.
+    Câu mẫu (examples) là phần vận dụng, chỉ ghi nhận, không bù cho schema thiếu.
+    -> (đánh giá, lý do, bảng chính thiếu ở schema, bảng thiếu ở schema nhưng có trong câu mẫu)."""
     if not ref_options:
         return "Không áp dụng", "Câu không có bảng đối chiếu (ngoài phạm vi)", "", ""
     if info is None:
@@ -627,37 +669,32 @@ def eval_rag(ref_options, info, router_only, agent_tables=()):
         return "Không gọi RAG", why, "", ""
     schema = set(info.schema_tables)
     ex_tables = set(t for ts in info.examples.values() for t in ts)
-    union = schema | ex_tables
     best = None
-    for i, opt in enumerate(ref_options):
-        miss_all = [t for t in opt if t not in union]
-        miss_schema = [t for t in opt if t not in schema]
+    for i, (opt, req) in enumerate(_rag_required(ref_options, set(ref_main))):
+        miss_req = [t for t in req if t not in schema]
+        miss_supp = [t for t in opt if t not in req and t not in schema]
         overlap = len(set(opt) & set(agent_tables))   # ngang nhau thì ưu tiên phương án agent thực sự dùng
-        score = (len(miss_all), -overlap, len(miss_schema), i)
+        score = (len(miss_req), len(miss_supp), -overlap, i)
         if best is None or score < best[0]:
-            best = (score, i, opt, miss_all, miss_schema)
-    _, i, opt, miss_all, miss_schema = best
+            best = (score, i, opt, req, miss_req, miss_supp)
+    _, i, opt, req, miss_req, miss_supp = best
+    route = "bảng chính của tham chiếu" if i == 0 else f"phương án thay thế ({join(opt)})"
     n_ex = len(info.examples)
-    route = "bộ bảng chính" if i == 0 else f"phương án thay thế ({join(opt)})"
-    hit_schema = len(opt) - len(miss_schema)
-    hit_ex = sum(1 for t in opt if t in ex_tables)
-    stat = f"schema có {hit_schema}/{len(opt)} bảng, câu mẫu có {hit_ex}/{len(opt)} bảng; " \
-           f"schema trả {len(schema)} bảng, {n_ex} câu mẫu"
-    if not miss_all and not miss_schema:
-        return "Đủ", f"Đủ theo {route}: {join(opt)} ({stat})", "", ""
-    if not miss_all:
-        only_ex = [t for t in miss_schema]
-        return ("Đủ (nhờ câu mẫu)",
-                f"Đủ theo {route} nhưng {join(only_ex)} KHÔNG có trong schema RAG "
-                f"(schema chỉ trả: {join(info.schema_tables, 'không có')}), chỉ thấy trong câu mẫu ({stat})",
-                "", join(only_ex))
-    alt_note = ""
-    if len(ref_options) > 1:
-        alt_note = "; các phương án khác cũng thiếu"
-    return ("Thiếu",
-            f"Thiếu {join(miss_all)}: không có trong schema (trả: {join(info.schema_tables, 'không có')}) "
-            f"lẫn {n_ex} câu mẫu; so theo {route}{alt_note} ({stat})",
-            join(miss_all), join([t for t in miss_schema if t not in miss_all]))
+    ex_hit = [t for t in req if t in ex_tables]
+    ex_note = (f"câu mẫu: {n_ex} câu, có {len(ex_hit)}/{len(req)} bảng chính" if n_ex
+               else "không có câu mẫu")
+    schema_txt = join(info.schema_tables, "không có")
+    if miss_req:
+        in_ex = [t for t in miss_req if t in ex_tables]
+        alt = "; các phương án bảng khác cũng thiếu" if len(ref_options) > 1 else ""
+        why = (f"Schema thiếu bảng chính {join(miss_req)} (so theo {route}{alt}); schema chỉ trả: {schema_txt}"
+               + (f"; {join(in_ex)} chỉ thấy trong câu mẫu – câu mẫu không thay được mô tả bảng/cột" if in_ex else "")
+               + f" ({ex_note})")
+        return RAG_MISS, why, join(miss_req), join(in_ex)
+    if miss_supp:
+        return (RAG_OK_SUPP, f"Schema đủ bảng chính {join(req)} theo {route}; thiếu bảng phụ {join(miss_supp)} "
+                f"(chỉ để lấy thêm thông tin – ghi nhận) ({ex_note})", "", "")
+    return RAG_OK, f"Schema đủ bảng theo {route}: {join(opt)} ({ex_note})", "", ""
 
 
 def rag_match_detail(ref_options, info):
@@ -1036,10 +1073,10 @@ def conclude_rag(tc2, status):
     v = tc2[0]
     if v == "Không áp dụng":
         return NA, ""
-    if v in ("Đủ", "Đủ (nhờ câu mẫu)"):
+    if v in (RAG_OK, RAG_OK_SUPP):
         return PASS, ""
-    if v == "Thiếu":
-        return FAIL, f"RAG thiếu bảng ({tc2[2]})"
+    if v == RAG_MISS:
+        return FAIL, f"RAG: schema thiếu bảng chính ({tc2[2]})"
     if v == "Không gọi RAG":
         why = {ST_ASK: " (agent hỏi lại)", ST_SELF: " (agent tự trả lời)"}.get(status, "")
         return FAIL, "RAG không có thông tin" + why
@@ -1145,7 +1182,7 @@ def norm_sql_text(sql):
     return re.sub(r"\s+", " ", strip_sql(sql or "")).strip().lower()
 
 
-def load_approved(path=APPROVED_FILE):
+def load_approved(path):
     """-> {câu hỏi chuẩn hoá: [ {loai, sql, ngay, ghi_chu, ...} ]}"""
     out = {}
     if not path or not os.path.exists(path):
@@ -1205,8 +1242,8 @@ def apply_approved(tc1, entries, agent_sql_all, info):
     return tc1
 
 
-def gather_approved(rag_files, path=APPROVED_FILE):
-    """Đọc file _RAG đã chấm tay -> cộng dồn vào tham_chieu_da_duyet.xlsx."""
+def gather_approved(rag_files, path):
+    """Đọc file _RAG đã chấm tay -> cộng dồn vào file tham chiếu đã duyệt (path)."""
     import datetime
     from openpyxl import Workbook, load_workbook
     from openpyxl.styles import Alignment, Font, PatternFill
@@ -1230,7 +1267,7 @@ def gather_approved(rag_files, path=APPROVED_FILE):
         if not os.path.exists(f):
             print(f"  ⚠ Không thấy file: {f}")
             continue
-        agent = re.sub(r"^Ket_qua_|_RAG$", "", os.path.splitext(os.path.basename(f))[0])
+        agent = agent_from_name(f)
         wb = load_workbook(f, read_only=True)
         for ws in wb.worksheets:
             rows = ws.iter_rows(values_only=True)
@@ -1302,6 +1339,7 @@ def gather_approved(rag_files, path=APPROVED_FILE):
     ], 1):
         g2.cell(row=i, column=1, value=t).font = Font(name="Arial", size=10)
     g2.column_dimensions["A"].width = 120
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     tmp = path + ".tmp.xlsx"
     try:
         wb.save(tmp)
@@ -1323,19 +1361,20 @@ CHECK_GROUPS = [
     ("Ưu tiên 1 – khác cách lọc / khác phương án bảng", "Xem điều kiện agent có cùng ý nghĩa, số liệu có hợp lý không"),
     ("Ưu tiên 1 – câu mơ hồ, agent hỏi lại", "Xem hỏi lại có hợp lý không (hợp lý → Pass)"),
     ("Ưu tiên 2 – agent hỏi lại dù câu đã rõ", "Xác nhận câu đã đủ thông tin"),
-    ("Ưu tiên 2 – SQL lỗi / không chạy SQL / RAG thiếu", "Xem lướt để bắt trường hợp chấm oan"),
+    ("Ưu tiên 2 – SQL lỗi / không chạy SQL", "Xem lướt để xác nhận lại kết quả Fail"),
+    ("Không cần check – RAG: schema thiếu bảng chính", "Lỗi step RAG (thiếu context), báo bên agent"),
     ("Không cần check – timeout / không ra câu trả lời", "Lỗi rõ ràng, báo bên agent"),
     ("Không cần check – Pass", "Script đã chấm Pass"),
     ("Chạy lại – lỗi hạ tầng", "Chạy lại câu này (VPN / mạng)"),
 ]
 
 
-def check_group(auto_kl, status, tc1, loi_kl, still_ask=False):
+def check_group(auto_kl, status, tc1, loi_kl, still_ask=False, rag_kl=(None, "")):
     g = [n for n, _ in CHECK_GROUPS]
     if auto_kl == SKIP:
-        return g[7]
+        return g[8]
     if auto_kl == PASS:
-        return g[6]
+        return g[7]
     if auto_kl == REVIEW:
         if status == ST_ASK:
             return g[2]
@@ -1343,9 +1382,11 @@ def check_group(auto_kl, status, tc1, loi_kl, still_ask=False):
             return g[0]
         return g[1]
     if loi_kl[0] == FAIL:
-        return g[5]
+        return g[6]
     if status == ST_ASK or still_ask:
         return g[3]
+    if rag_kl[0] == FAIL and "schema thiếu" in (rag_kl[1] or ""):
+        return g[5]
     return g[4]
 
 
@@ -1523,8 +1564,9 @@ def evaluate_sheet(ws, sheet_name, by_row, by_thread, stats, manual, approved=No
         if tc1.get("verdict") == APPROVED_OK and tc1.get("approved_tables"):
             rag_opts.append(tc1["approved_tables"])   # bộ bảng của SQL đã duyệt cũng là phương án RAG hợp lệ
         tc2 = eval_rag(rag_opts, info, router_only,
-                       [t.strip() for t in tc1["agent_tables"].split(",") if t.strip()])
-        if tc1.get("verdict") == APPROVED_OK and tc2[0] in ("Đủ", "Đủ (nhờ câu mẫu)") and \
+                       [t.strip() for t in tc1["agent_tables"].split(",") if t.strip()],
+                       table_roles(rowd["SQL tham chiếu (MySQL)"] or "")[0] if not out_of_scope else ())
+        if tc1.get("verdict") == APPROVED_OK and tc2[0] in (RAG_OK, RAG_OK_SUPP) and \
                 len(rag_opts) > len(ref_options) and "phương án thay thế" in tc2[1] and \
                 tc2[1].find(join(tc1["approved_tables"])) >= 0:
             tc2 = (tc2[0], tc2[1].replace("phương án thay thế", "phương án đã duyệt", 1), tc2[2], tc2[3])
@@ -1541,7 +1583,8 @@ def evaluate_sheet(ws, sheet_name, by_row, by_thread, stats, manual, approved=No
                 sql_kl = (REVIEW, "agent hỏi lại do câu mơ hồ – chưa chạy SQL")
         auto_kl, auto_why = conclude(out_of_scope, rag_kl, sql_kl, loi_kl, status, mh_hint, tc1, turn2)
         if still_ask and auto_kl != SKIP:
-            auto_kl, auto_why = FAIL, "Agent vẫn hỏi lại sau 1 lượt bổ sung"
+            auto_kl, auto_why = FAIL, ("Agent vẫn hỏi lại sau 1 lượt bổ sung – agent chưa thống nhất, "
+                                       "chỉ nên hỏi lại 1 lần, cần điều chỉnh")
         reason = build_reason(auto_kl, out_of_scope, rag_kl, sql_kl, loi_kl, tc1, tc2,
                               rag_match_detail(rag_opts, info),
                               (mh_time, mh_scope, mh_hint), status, kind, detail,
@@ -1587,7 +1630,7 @@ def evaluate_sheet(ws, sheet_name, by_row, by_thread, stats, manual, approved=No
             "Kết luận cuối (người chấm)": None,
             "Nguyên nhân / ghi chú (người chấm)": None,
             "Kết luận chốt": None,
-            "Nhóm cần check": check_group(auto_kl, status, tc1, loi_kl, still_ask),
+            "Nhóm cần check": check_group(auto_kl, status, tc1, loi_kl, still_ask, rag_kl),
         }
         kept = manual.get(row_key(sheet_name, rowd["threadId"], r_idx, rowd["Câu hỏi"]))
         if kept:
@@ -1623,8 +1666,9 @@ PCT_MAIN = [("Tỷ lệ Pass = Pass / (Pass + Fail) – chưa tính Chờ xem ta
 
 
 GUIDE_SHEET = "Hướng dẫn đánh giá"
-FOLLOWUP_TEXT_DOC = ("Bạn tự chọn phương án mặc định hợp lý nhất (kỳ dữ liệu mới nhất, toàn thành phố, tất cả dự án/"
-                     "chỉ tiêu liên quan) và trả lời luôn, ghi rõ giả định đã dùng.")
+FOLLOWUP_TEXT_DOC = ("Với mỗi điểm bạn vừa hỏi, bạn chọn phương án đầu tiên mà bạn đã đề xuất (nếu không có thì chọn "
+                     "phương án mặc định hợp lý nhất: kỳ dữ liệu mới nhất, toàn thành phố, tất cả dự án/chỉ tiêu liên quan) "
+                     "và trả lời luôn, ghi rõ giả định đã dùng.")   # giữ giống FOLLOWUP_TEXT trong run_hp_nentang.py
 GUIDE_STATIC = [
     ("sec", "2. QUY TRÌNH TEST VÀ CHẤM"),
     ("head", "Bước", "Làm gì", "Ghi chú"),
@@ -1663,8 +1707,13 @@ GUIDE_STATIC = [
      "Chờ xem tay (xem cách hiểu câu hỏi)"),
     ("row", "", "SQL cuối chạy lỗi; không chạy SQL (kể cả vẫn ra số)", "Fail"),
     ("row", "", "Khớp phương án đã duyệt / trùng phương án bị loại", "Pass / Chờ xem tay"),
-    ("row", "TC2 · RAG", "Đủ bảng so với Bảng đối chiếu (kể cả bảng chỉ thấy trong câu mẫu, schema không trả)", "Pass"),
-    ("row", "", "Thiếu bảng; không gọi RAG", "Fail"),
+    ("row", "TC2 · RAG", "Chỉ xét SCHEMA (kiến thức về bảng/cột). Gộp schema từ mọi công cụ schema (search schema, "
+            "common schema…) phải mô tả đủ BẢNG CHÍNH của SQL tham chiếu (kể cả dm_ky). Câu mẫu (examples) là phần "
+            "vận dụng – chỉ ghi nhận, không bù cho schema thiếu. Không xét cột (schema 1 bảng luôn mô tả đủ cột).", ""),
+    ("row", "", "Schema đủ bảng chính; hoặc đủ bộ bảng thay thế trong Bảng đối chiếu", "Pass"),
+    ("row", "", "Schema đủ bảng chính, thiếu bảng phụ (chỉ LEFT JOIN lấy thêm tên…)", "Pass (ghi nhận)"),
+    ("row", "", "Schema thiếu bảng chính (kể cả khi câu mẫu có bảng đó); không gọi RAG", "Fail"),
+    ("row", "", "Câu hỏi phi lý, không có dữ liệu liên quan để tra", "Người chấm chọn Không tính"),
     ("row", "TC3 · Mơ hồ", "Script dò thời gian + phạm vi trong câu hỏi, người chấm xác nhận. Dùng để tìm nguyên nhân, "
             "không tự chấm Pass/Fail.", "Ghi nhận"),
     ("row", "", "Câu mơ hồ (thiếu thời gian/phạm vi) và agent hỏi lại", "Chờ xem tay (hỏi lại hợp lý → Pass)"),
@@ -1771,8 +1820,11 @@ def write_guide(wb, sheets_info, title):
     for item in GUIDE_STATIC:
         if item[0] == "blank":
             r[0] += 1
-        else:
-            put(list(item[1:]), item[0])
+            continue
+        i = put(list(item[1:]), item[0])
+        if item[0] == "row" and len(item) == 4 and item[3] == "":
+            # dòng mô tả chung (không có kết luận riêng): gộp B:C để không để trống cột Kết luận
+            ws.merge_cells(start_row=i, start_column=2, end_row=i, end_column=3)
     r[0] += 1
     put(["5. CẦN CHECK GÌ (lọc cột \"Nhóm cần check\" ở các sheet lĩnh vực)"], "sec")
     i = put(["Nhóm", "Cần làm", "", "Số câu", "Còn chưa chấm"], "head")
@@ -1903,12 +1955,12 @@ def write_stats(wb, sheets_info, stats):
     r += 1
 
     section("4. RAG – lấy đủ bảng chưa", "RAG - Đánh giá",
-            ["Đủ", "Đủ (nhờ câu mẫu)", "Thiếu", "Không gọi RAG", "Không áp dụng", "Không có log"], "7B3FA0",
-            pct=("Tỷ lệ Đủ (trên câu có gọi RAG)", ["Đủ", "Đủ (nhờ câu mẫu)"],
+            [RAG_OK, RAG_OK_SUPP, RAG_MISS, "Không gọi RAG", "Không áp dụng", "Không có log"], "7B3FA0",
+            pct=("Tỷ lệ Đủ (trên câu có gọi RAG)", [RAG_OK, RAG_OK_SUPP],
                  ["Không gọi RAG", "Không áp dụng", "Không có log"]))
     title("5. RAG – bảng hay bị bỏ sót", "7B3FA0")
-    head(["Bảng", "Số câu RAG thiếu hẳn (schema + câu mẫu đều không có)",
-          "Số câu schema không trả (chỉ có ở câu mẫu)"], "7B3FA0")
+    head(["Bảng", "Số câu schema thiếu bảng chính này",
+          "… trong đó câu mẫu có bảng này (câu mẫu không bù được)"], "7B3FA0")
     tables = sorted(set(stats["tables_missing"]) | set(stats["tables_only_ex"]),
                     key=lambda t: (-(stats["tables_missing"][t] + stats["tables_only_ex"][t]), t))
     if not tables:
@@ -1968,15 +2020,24 @@ def main():
                                              "(đọc lại log, không gọi API)")
     ap.add_argument("--ket-qua", help="file kết quả .xlsx")
     ap.add_argument("--log", help="file log .jsonl (mặc định: logs/log_<cùng tên>.jsonl)")
-    ap.add_argument("--ra", help="file ghi ra (mặc định: <file kết quả>_RAG.xlsx cùng thư mục)")
+    ap.add_argument("--ra", help="file ghi ra (mặc định: cham_diem/<tên file kết quả>_RAG.xlsx)")
     ap.add_argument("--gom-duyet", nargs="+", metavar="FILE_RAG",
-                    help="gom câu người chấm đã sửa kết luận (file _RAG.xlsx) vào tham_chieu_da_duyet.xlsx rồi dừng")
-    ap.add_argument("--duyet", default=APPROVED_FILE,
-                    help="file tham chiếu đã duyệt (mặc định: tham_chieu_da_duyet.xlsx ở thư mục gốc dự án)")
+                    help="gom câu người chấm đã sửa kết luận (file _RAG.xlsx) vào tham_chieu_da_duyet/tham_chieu_da_duyet_<agent>.xlsx rồi dừng")
+    ap.add_argument("--duyet",
+                    help="file tham chiếu đã duyệt (mặc định: tham_chieu_da_duyet/tham_chieu_da_duyet_<agent>.xlsx, "
+                         "agent lấy từ tên file)")
     a = ap.parse_args()
 
     if a.gom_duyet:
-        gather_approved(a.gom_duyet, a.duyet)
+        if a.duyet:
+            gather_approved(a.gom_duyet, a.duyet)
+        else:   # mỗi agent gom vào file riêng
+            groups = OrderedDict()
+            for f in a.gom_duyet:
+                groups.setdefault(agent_from_name(f), []).append(f)
+            for agent, files in groups.items():
+                print(f"Agent {agent}:")
+                gather_approved(files, approved_path(agent))
         return
 
     result = a.ket_qua or pick_result_file()
@@ -1994,16 +2055,32 @@ def main():
                 break
     if not log or not os.path.exists(log):
         sys.exit(f"Không thấy file log tương ứng ({re.sub(r'^Ket_qua_', 'log_', stem)}.jsonl). Dùng --log <đường dẫn>.")
-    out = a.ra or os.path.join(os.path.dirname(os.path.abspath(result)), stem + "_RAG.xlsx")
+    out = a.ra or os.path.join(SCORE_DIR, stem + "_RAG.xlsx")
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+    # File _RAG cũ (bản trước ghi cạnh file kết quả) -> chuyển sang thư mục chấm điểm để giữ phần đã chấm tay
+    old_out = os.path.join(os.path.dirname(os.path.abspath(result)), stem + "_RAG.xlsx")
+    if not a.ra and not os.path.exists(out) and os.path.exists(old_out):
+        try:
+            os.replace(old_out, out)
+        except OSError as e:
+            sys.exit(f"Không chuyển được file _RAG cũ sang {SCORE_DIR} (đang mở trong Excel?): {e}")
+        print(f"Đã chuyển file _RAG cũ: {old_out}\n                    -> {out}")
 
     print(f"Kết quả: {result}\nLog    : {log}\nGhi ra : {out}\n")
     manual = load_manual(out)
     if manual:
         print(f"Giữ lại phần đã chấm tay của {len(manual)} câu từ file _RAG cũ.")
-    approved = load_approved(a.duyet)
+    duyet = a.duyet or approved_path(agent_from_name(result))
+    approved = load_approved(duyet)
     if approved:
         n_a = sum(len(v) for v in approved.values())
-        print(f"Dùng {n_a} phương án đã duyệt ({len(approved)} câu hỏi) từ {os.path.basename(a.duyet)}")
+        print(f"Dùng {n_a} phương án đã duyệt ({len(approved)} câu hỏi) từ {os.path.basename(duyet)}")
+    else:
+        try:
+            shown = os.path.relpath(duyet, ROOT_DIR)
+        except ValueError:   # khác ổ đĩa (vd --duyet ở ổ C:, dự án ở ổ F:)
+            shown = duyet
+        print(f"Chưa có phương án đã duyệt ({shown} chưa có hoặc trống)")
     print("Đang đọc log...")
     by_row, by_thread, n_log = load_log(log)
     print(f"  {n_log} bản ghi log")

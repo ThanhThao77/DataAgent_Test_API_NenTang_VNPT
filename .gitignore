@@ -3,6 +3,10 @@ ket_qua/*
 logs/*
 !ket_qua/.gitkeep
 !logs/.gitkeep
-tham_chieu_da_duyet.xlsx
+tham_chieu_da_duyet/*
+!tham_chieu_da_duyet/.gitkeep
 __pycache__/
 ~$*
+cham_diem/*
+!cham_diem/.gitkeep
+.history/

@@ -11,14 +11,15 @@ Test_API_NenTang/
 │   └── danh_gia_rag.py          # B2. chấm Pass/Fail từ log (không gọi API), gom tham chiếu đã duyệt
 ├── 1_chay_cau_hoi.bat           # chạy 1 agent (Windows) – mở 2 cửa sổ để chạy 2 agent song song
 ├── 2_chay_luot2_cau_hoi_lai.bat # chỉ chạy lượt 2 cho câu đã chạy mà agent hỏi lại
-├── 3_cham_diem.bat              # chấm điểm → file _RAG.xlsx
+├── 3_cham_diem.bat              # chấm điểm → cham_diem/..._RAG.xlsx
 ├── 4_gom_tham_chieu_da_duyet.bat# kéo thả file _RAG.xlsx đã chấm tay vào đây
 ├── .env.example                 # mẫu khai báo khóa API → đổi tên thành .env
 ├── requirements.txt
 ├── dau_vao/                     # đặt file bộ câu hỏi ở đây
-├── ket_qua/                     # file kết quả + file _RAG.xlsx (chấm điểm)
+├── ket_qua/                     # file kết quả chạy câu hỏi (file gốc)
+├── cham_diem/                   # file _RAG.xlsx (chấm điểm) – tự tạo
 ├── logs/                        # log toàn bộ sự kiện agent trả về (dùng để chấm)
-└── tham_chieu_da_duyet.xlsx     # tự tạo khi gom tham chiếu đã duyệt lần đầu
+└── tham_chieu_da_duyet/         # mỗi agent 1 file tham_chieu_da_duyet_<agent>.xlsx (tự tạo khi gom lần đầu)
 ```
 
 ## 1. Cài đặt (1 lần)
@@ -68,7 +69,7 @@ python code/danh_gia_rag.py --ket-qua ket_qua/Ket_qua_..._<ngày>.xlsx
 ```
 
 - Đọc file kết quả + log cùng tên, **không gọi API, không chạy SQL trên DB**.
-- Ghi ra file mới `..._RAG.xlsx` (file kết quả gốc giữ nguyên). Trong đó:
+- Ghi ra file mới `cham_diem/..._RAG.xlsx` (file kết quả gốc trong `ket_qua/` giữ nguyên). Trong đó:
   - **Hướng dẫn đánh giá** (sheet đầu): quy trình, bảng tiêu chí, cách đọc cột, tổng quan kết quả
     và "Cần check gì" – phần số liệu là công thức, tự cập nhật khi chấm tay.
   - **Thống kê đánh giá**: tỷ lệ Pass = Pass/(Pass+Fail) (chưa tính Chờ xem tay) và Pass trên tổng; thống kê từng tiêu chí.
@@ -80,19 +81,19 @@ python code/danh_gia_rag.py --ket-qua ket_qua/Ket_qua_..._<ngày>.xlsx
 
 1. Mở `..._RAG.xlsx` (hoặc đưa lên Google Sheets), lọc cột **Nhóm cần check**:
    - Ưu tiên 1: Chờ xem tay (lệch SQL nhưng có câu trả lời / khác cách lọc / câu mơ hồ agent hỏi lại)
-   - Ưu tiên 2: Fail có thể bị chấm oan (hỏi lại dù câu đã rõ; SQL lỗi / không chạy SQL / RAG thiếu)
-   - Không cần check: Fail do timeout / không ra câu trả lời; Pass
+   - Ưu tiên 2: Fail cần xác nhận lại (hỏi lại dù câu đã rõ; SQL lỗi / không chạy SQL)
+   - Không cần check: RAG schema thiếu bảng chính; Fail do timeout / không ra câu trả lời; Pass
 2. Điền **Kết luận cuối (người chấm)** (Pass / Fail / Không tính) + ghi chú. "Kết luận chốt" và các bảng tự cập nhật.
 
 ## 6. Gom tham chiếu đã duyệt (để lần sau không check lại)
 
 ```
-python code/danh_gia_rag.py --gom-duyet ket_qua/Ket_qua_..._RAG.xlsx
+python code/danh_gia_rag.py --gom-duyet cham_diem/Ket_qua_..._RAG.xlsx
 ```
 
 - Câu script chấm Fail/Chờ mà người chấm sửa thành Pass → SQL của agent thành **phương án chấp nhận**.
 - Câu script chấm Pass mà người chấm sửa thành Fail → **phương án bị loại**.
-- Lưu cộng dồn vào `tham_chieu_da_duyet.xlsx`. Lần chấm sau: SQL agent khớp phương án chấp nhận → tự Pass;
+- Lưu cộng dồn vào `tham_chieu_da_duyet/tham_chieu_da_duyet_<agent>.xlsx` (agent lấy từ tên file; chấm agent nào dùng file của agent đó). Lần chấm sau: SQL agent khớp phương án chấp nhận → tự Pass;
   trùng phương án bị loại → Chờ xem tay. Gắn theo nội dung câu hỏi; chỉ áp dụng TC1/TC2. Bỏ duyệt: xoá dòng.
 - Chấm trên Google Sheets: tải về dạng .xlsx (Tệp → Tải xuống → Microsoft Excel) rồi gom.
 
@@ -101,11 +102,13 @@ python code/danh_gia_rag.py --gom-duyet ket_qua/Ket_qua_..._RAG.xlsx
 | Tiêu chí | Pass | Chờ xem tay | Fail |
 |---|---|---|---|
 | TC1 SQL | đúng bảng chính + điều kiện lọc (bỏ bảng phụ, lọc thêm vẫn Pass) | khác cách lọc / khác phương án bảng; lệch nhưng có câu trả lời | SQL cuối lỗi; không chạy SQL |
-| TC2 RAG | đủ bảng so Bảng đối chiếu (kể cả nhờ câu mẫu) | – | thiếu bảng; không gọi RAG |
-| TC3 Mơ hồ | ghi nhận, không tự chấm | câu mơ hồ + agent hỏi lại | câu đã rõ mà vẫn hỏi lại |
+| TC2 RAG | schema (gộp từ mọi tool trả schema) đủ bảng chính của SQL tham chiếu, kể cả `dm_ky`; hoặc đủ bộ bảng thay thế | – | schema thiếu bảng chính (câu mẫu có cũng không bù); không gọi RAG |
+| TC3 Mơ hồ | ghi nhận, không tự chấm | câu mơ hồ + agent hỏi lại (lần chưa có lượt 2) | câu đã rõ mà vẫn hỏi lại; vẫn hỏi lại sau lượt bổ sung |
 | TC4 Lỗi | có câu trả lời (kể cả chạm ngưỡng nhưng vẫn có SQL cuối; dữ liệu = 0) | – | timeout; không ra câu trả lời; báo không lấy được dữ liệu |
 
+Câu mẫu (examples) chỉ ghi nhận, không ảnh hưởng Pass/Fail; không so cột (schema 1 bảng luôn mô tả đủ cột).
 Lỗi hạ tầng (VPN, mạng) = Không tính, chạy lại. Câu ngoài phạm vi: agent không tra dữ liệu = Pass.
+Câu phi lý, không tra được dữ liệu liên quan: người chấm chọn "Không tính".
 
 ## 8. Dùng cho agent / tỉnh khác
 

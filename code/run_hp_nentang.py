@@ -46,7 +46,7 @@ ROOT_DIR = os.path.dirname(SCRIPT_DIR)   # thư mục gốc dự án (chứa dau
 #                         CẤU HÌNH (sửa ở đây)
 # =====================================================================
 # ---- File ----
-INPUT_FILE = "Cau_hoi_HaiPhong.xlsx"   # tên file trong dau_vao/ (hoặc đường dẫn đầy đủ); --file để đổi
+INPUT_FILE = "Bo_cau_hoi_HaiPhong.xlsx"   # tên file trong dau_vao/ (hoặc đường dẫn đầy đủ); --file để đổi
 SHEET = ""                     # "" = hỏi khi chạy; "all" = mọi sheet; hoặc tên sheet. --sheet để đổi
 QUESTION_COL = "Câu hỏi"
 STT_COL = "STT"
@@ -101,8 +101,9 @@ NET_BEEP = True
 # Agent trả lời bằng câu hỏi lại (không chạy SQL) -> tự gửi thêm 1 tin vào CÙNG thread rồi lấy kết quả lượt 2.
 # Kết quả lượt 2 ghi vào các cột "... lượt 2" trên cùng dòng câu hỏi gốc. Tối đa 1 lượt bổ sung.
 FOLLOWUP_ENABLED = True
-FOLLOWUP_TEXT = ("Bạn tự chọn phương án mặc định hợp lý nhất (kỳ dữ liệu mới nhất, toàn thành phố, "
-                 "tất cả dự án/chỉ tiêu liên quan) và trả lời luôn, ghi rõ giả định đã dùng.")
+FOLLOWUP_TEXT = ("Với mỗi điểm bạn vừa hỏi, bạn chọn phương án đầu tiên mà bạn đã đề xuất (nếu không có thì chọn "
+                 "phương án mặc định hợp lý nhất: kỳ dữ liệu mới nhất, toàn thành phố, tất cả dự án/chỉ tiêu liên quan) "
+                 "và trả lời luôn, ghi rõ giả định đã dùng.")
 ASK_BACK_PATTERN = (r"bạn (muốn|cần|có thể cho|vui lòng|có đồng ý|đang hướng)|vui lòng (cho biết|cung cấp|xác nhận)|"
                     r"cần (làm rõ|xác định rõ)|xin (làm rõ|xác nhận)|bạn có đồng ý")
 
